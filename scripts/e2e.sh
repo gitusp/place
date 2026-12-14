@@ -26,8 +26,16 @@ import AppKit
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let pid = ProcessInfo.processInfo.processIdentifier
 let previous = NSWorkspace.shared.frontmostApplication
+// The line above checks in with LaunchServices. An app that execs itself after
+// that, as Discord does, has pid -1 in NSWorkspace.
+let reexec = CommandLine.arguments.dropFirst() == ["reexec"]
+if reexec && getenv("PLACE_E2E_REEXECED") == nil {
+    setenv("PLACE_E2E_REEXECED", "1", 1)
+    execv(CommandLine.arguments[0], CommandLine.unsafeArgv)
+    reply("fail: cannot re-exec the window app: \(String(cString: strerror(errno)))")
+    exit(1)
+}
 let visible = NSScreen.screens[0].visibleFrame
 let window = NSWindow(
     contentRect: NSRect(x: visible.midX - 200, y: visible.midY - 150, width: 400, height: 300),
@@ -56,7 +64,7 @@ func near(_ a: NSRect, _ b: NSRect) -> Bool {
 }
 
 func isFrontmost() -> Bool {
-    NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    NSWorkspace.shared.frontmostApplication == NSRunningApplication.current
 }
 
 func wait(until done: () -> Bool) async -> Bool {
@@ -80,6 +88,12 @@ Task { @MainActor in
     guard await wait(until: isFrontmost)
     else { finish(1, "fail: the window app did not become frontmost") }
     reply("ok: the window app is frontmost")
+    if reexec {
+        let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard frontmostPid == -1
+        else { finish(1, "fail: NSWorkspace reports the pid of the re-execed window app as \(frontmostPid.map { "\($0)" } ?? "none"), not -1") }
+        reply("ok: NSWorkspace reports the pid of the re-execed window app as -1")
+    }
     do {
         for try await request in FileHandle.standardInput.bytes.lines {
             switch request {
@@ -132,9 +146,12 @@ run --version
 echo "e2e: ok: place --version prints place $version"
 
 mkfifo "$work/requests" "$work/replies"
-"$work/window" <"$work/requests" >"$work/replies" &
-window_pid=$!
-exec 3>"$work/requests" 4<"$work/replies"
+
+start_window() {
+	"$work/window" "$@" <"$work/requests" >"$work/replies" &
+	window_pid=$!
+	exec 3>"$work/requests" 4<"$work/replies"
+}
 
 expect_reply() {
 	local reply
@@ -143,6 +160,17 @@ expect_reply() {
 	echo "e2e: $reply"
 }
 
+stop_window() {
+	local focus
+	exec 3>&-
+	read -r -t 5 focus <&4 || fail "the window app did not report its focus time"
+	wait "$window_pid" || fail "the window app exited with $?"
+	window_pid=""
+	exec 4<&-
+	echo "e2e: the window app held focus for ${focus#focus: }"
+}
+
+start_window
 expect_reply
 for where in left fill; do
 	run "$where"
@@ -157,11 +185,15 @@ run left
 [[ $status == 1 && $(cat "$work/err") == "place: the frontmost app has no focused window" ]] ||
 	fail "place left with no window exited with $status and printed: $(cat "$work/err")"
 echo "e2e: ok: place left exits with 1 when the frontmost app has no window"
+stop_window
 
-exec 3>&-
-read -r -t 5 focus <&4 || fail "the window app did not report its focus time"
-wait "$window_pid" || fail "the window app exited with $?"
-window_pid=""
-echo "e2e: the window app held focus for ${focus#focus: }"
+start_window reexec
+expect_reply
+expect_reply
+run left
+[[ $status == 0 && ! -s $work/err ]] || fail "place left exited with $status: $(cat "$work/err")"
+echo left >&3
+expect_reply
+stop_window
 
 echo "e2e: all checks passed"

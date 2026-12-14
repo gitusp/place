@@ -1,6 +1,6 @@
 # place
 
-`place` moves the focused window of the frontmost app on macOS, then exits. For example, `place left` puts the window on the left half of its screen. No process stays running between runs, and there is no config file. To move a window with a key press, see [Bind keys with Karabiner-Elements](#bind-keys-with-karabiner-elements).
+`place` moves the focused window of the frontmost app on macOS, then exits. If the app has no focused window, `place` moves the app's frontmost window that is not minimized. For example, `place left` puts the window on the left half of its screen. No process stays running between runs, and there is no config file. To move a window with a key press, see [Bind keys with Karabiner-Elements](#bind-keys-with-karabiner-elements).
 
 ## Install
 

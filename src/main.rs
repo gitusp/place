@@ -38,7 +38,8 @@ fn parse(args: &[OsString]) -> Option<Command> {
 fn help() -> String {
     format!(
         "place {version}
-Moves the focused window of the frontmost app, then exits.
+Moves the focused window of the frontmost app, then exits. If the app has no
+focused window, place moves the app's frontmost window that is not minimized.
 
 {USAGE}
 

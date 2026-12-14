@@ -106,6 +106,15 @@ Task { @MainActor in
                 guard await wait(until: { !window.isVisible }), isFrontmost()
                 else { finish(1, "fail: the window app lost focus when it hid its window") }
                 reply("ok: the window app is frontmost with no window")
+            case "show":
+                window.orderFront(nil)
+                guard await wait(until: { window.isVisible })
+                else { finish(1, "fail: the window app did not show its window") }
+                guard isFrontmost()
+                else { finish(1, "fail: the window app lost focus when it showed its window") }
+                guard app.keyWindow == nil
+                else { finish(1, "fail: the window app made its shown window the key window") }
+                reply("ok: the window app is frontmost with a window that is not the key window")
             default:
                 finish(1, "fail: unknown request \(request)")
             }
@@ -185,6 +194,14 @@ run left
 [[ $status == 1 && $(cat "$work/err") == "place: the frontmost app has no focused window" ]] ||
 	fail "place left with no window exited with $status and printed: $(cat "$work/err")"
 echo "e2e: ok: place left exits with 1 when the frontmost app has no window"
+
+echo show >&3
+expect_reply
+run left
+[[ $status == 0 && ! -s $work/err ]] ||
+	fail "place left with no key window exited with $status: $(cat "$work/err")"
+echo left >&3
+expect_reply
 stop_window
 
 start_window reexec

@@ -7,7 +7,9 @@ use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSScreen, NSWorkspace};
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
-use objc2_core_foundation::{CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize, ConcreteType,
+};
 
 use crate::place::{self, Place, Rect, Screen};
 
@@ -54,12 +56,7 @@ pub fn place_focused_window(mtm: MainThreadMarker, place: Place) -> Result<(), E
     }
     // SAFETY: AXUIElementCreateApplication accepts any pid.
     let app = unsafe { AXUIElement::new_application(pid) };
-    let window = match copy_attribute(&app, "AXFocusedWindow") {
-        Err(Error::Ax(_, AXError::NoValue)) => return Err(Error::NoFocusedWindow),
-        result => result?,
-    }
-    .downcast::<AXUIElement>()
-    .map_err(|_| Error::Ax("AXFocusedWindow", AXError::Failure))?;
+    let window = window_to_place(&app)?;
     let position: CGPoint = read_attribute(&window, "AXPosition")?;
     let size: CGSize = read_attribute(&window, "AXSize")?;
     let window_rect = Rect {
@@ -87,6 +84,28 @@ pub fn place_focused_window(mtm: MainThreadMarker, place: Place) -> Result<(), E
     // A window can shrink a new size to fit the screen around its old position,
     // so the size goes again after the move.
     write_attribute(&window, "AXSize", size)
+}
+
+/// The focused window of `app`, or else its frontmost window that is not
+/// minimized. An app can show a window without focusing it, as Discord does
+/// right after launch.
+fn window_to_place(app: &AXUIElement) -> Result<CFRetained<AXUIElement>, Error> {
+    match copy_attribute(app, "AXFocusedWindow") {
+        Err(Error::Ax(_, AXError::NoValue)) => {}
+        window => return window,
+    }
+    let windows = copy_attribute::<CFArray>(app, "AXWindows")?;
+    // SAFETY: an array that Accessibility returns holds CF objects.
+    let windows = unsafe { windows.cast_unchecked::<CFType>() };
+    let minimized = |window: &AXUIElement| {
+        copy_attribute::<CFBoolean>(window, "AXMinimized").is_ok_and(|minimized| minimized.value())
+    };
+    // AXWindows lists the windows front to back.
+    windows
+        .iter()
+        .filter_map(|window| window.downcast::<AXUIElement>().ok())
+        .find(|window| !minimized(window))
+        .ok_or(Error::NoFocusedWindow)
 }
 
 fn frontmost_pid() -> Option<i32> {
@@ -166,10 +185,10 @@ fn ax_result(attribute: &'static str, code: AXError) -> Result<(), Error> {
     }
 }
 
-fn copy_attribute(
+fn copy_attribute<T: ConcreteType>(
     element: &AXUIElement,
     attribute: &'static str,
-) -> Result<CFRetained<CFType>, Error> {
+) -> Result<CFRetained<T>, Error> {
     let mut value: *const CFType = ptr::null();
     // SAFETY: `value` is a valid place for the call to store the copied value.
     let code = unsafe {
@@ -181,7 +200,9 @@ fn copy_attribute(
     ax_result(attribute, code)?;
     let value = NonNull::new(value.cast_mut()).ok_or(Error::Ax(attribute, AXError::NoValue))?;
     // SAFETY: a successful copy hands the caller one reference to the value.
-    Ok(unsafe { CFRetained::from_raw(value) })
+    unsafe { CFRetained::from_raw(value) }
+        .downcast()
+        .map_err(|_| Error::Ax(attribute, AXError::Failure))
 }
 
 /// # Safety
@@ -202,9 +223,7 @@ unsafe impl AxStruct for CGSize {
 }
 
 fn read_attribute<T: AxStruct>(element: &AXUIElement, attribute: &'static str) -> Result<T, Error> {
-    let value = copy_attribute(element, attribute)?
-        .downcast::<AXValue>()
-        .map_err(|_| Error::Ax(attribute, AXError::Failure))?;
+    let value = copy_attribute::<AXValue>(element, attribute)?;
     let mut out = T::default();
     // SAFETY: `out` is the structure that `T::KIND` names.
     let read = unsafe { value.value(T::KIND, NonNull::from(&mut out).cast()) };

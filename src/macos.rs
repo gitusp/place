@@ -1,4 +1,6 @@
 use std::fmt;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::ptr::{self, NonNull};
 
 use objc2::MainThreadMarker;
@@ -90,8 +92,46 @@ pub fn place_focused_window(mtm: MainThreadMarker, place: Place) -> Result<(), E
 fn frontmost_pid() -> Option<i32> {
     autoreleasepool(|_| {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        Some(app.processIdentifier())
+        match app.processIdentifier() {
+            // An app that execs itself after it checks in with LaunchServices,
+            // as Discord does, has no pid there.
+            -1 => pid_running(&app.executableURL()?.path()?.to_string()),
+            pid => Some(pid),
+        }
     })
+}
+
+/// The pid of the process that runs `executable`, or `None` unless exactly one
+/// process does.
+fn pid_running(executable: &str) -> Option<i32> {
+    // proc_pidpath resolves symlinks, and LaunchServices keeps the path that
+    // launched the app.
+    let executable = fs::canonicalize(executable).ok()?;
+    let executable = executable.as_os_str().as_bytes();
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let mut pids = all_pids().into_iter().filter(|&pid| {
+        // SAFETY: `path` has room for the size passed.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        // proc_pidpath returns 0 when it cannot read the path.
+        path[..len as usize] == *executable
+    });
+    let pid = pids.next()?;
+    pids.next().is_none().then_some(pid)
+}
+
+fn all_pids() -> Vec<i32> {
+    // SAFETY: a null buffer asks for the number of pids, with room to spare.
+    let count = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) };
+    let mut pids = vec![0; usize::try_from(count).unwrap_or(0)];
+    // SAFETY: `pids` has room for the size passed.
+    let count = unsafe {
+        libc::proc_listallpids(
+            pids.as_mut_ptr().cast(),
+            size_of_val(pids.as_slice()) as i32,
+        )
+    };
+    pids.truncate(usize::try_from(count).unwrap_or(0));
+    pids
 }
 
 fn screens(mtm: MainThreadMarker) -> Vec<Screen> {
